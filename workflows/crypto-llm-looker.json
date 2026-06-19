@@ -1,0 +1,119 @@
+{
+  "name": "Live crypto market intelligence — n8n · LLM · Looker",
+  "nodes": [
+    {
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 * * * *" }]
+        }
+      }
+    },
+    {
+      "name": "Binance 24h",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 300],
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/ticker/24hr",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "symbols", "value": "[\"BTCUSDT\",\"ETHUSDT\",\"SOLUSDT\"]" }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Binance 1h",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [560, 480],
+      "executeOnce": true,
+      "parameters": {
+        "url": "https://api.binance.com/api/v3/ticker",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "symbols", "value": "[\"BTCUSDT\",\"ETHUSDT\",\"SOLUSDT\"]" },
+            { "name": "windowSize", "value": "1h" }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Code",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "parameters": {
+        "jsCode": "const h1 = Object.fromEntries($input.all().map((i) => [i.json.symbol, Number(i.json.priceChange)]));\nconst rows = $items(\"Binance 24h\").map((i) => i.json);\nreturn rows.map((t) => ({ json: {\n  symbol: t.symbol,\n  price: Number(t.lastPrice),\n  changePct: Number(t.priceChangePercent),\n  high: Number(t.highPrice),\n  low: Number(t.lowPrice),\n  quoteVolume: Number(t.quoteVolume),\n  hourlyDelta: h1[t.symbol] ?? 0,\n}}));"
+      }
+    },
+    {
+      "name": "LLM enrich",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL }}/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.LLM_MODEL, reasoning_effort: \"none\", response_format: { type: \"json_object\" }, messages: [ { role: \"system\", content: \"You are a crypto market analyst. Return ONLY JSON matching exactly: {\\\"marketSummary\\\": string, \\\"coins\\\": [{\\\"symbol\\\": string, \\\"sentiment\\\": \\\"bullish\\\"|\\\"bearish\\\"|\\\"neutral\\\", \\\"commentary\\\": string}]}. commentary is one sentence.\" }, { role: \"user\", content: JSON.stringify($input.all().map(i => i.json)) } ] }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": { "id": "llm-api-cred", "name": "LLM API" }
+      }
+    },
+    {
+      "name": "Merge + flatten",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 300],
+      "parameters": {
+        "jsCode": "const rawRows = $items(\"Code\").map((i) => i.json);\nconst llm = JSON.parse($json.choices[0].message.content);\nconst bySymbol = Object.fromEntries(llm.coins.map((c) => [c.symbol, c]));\nconst ts = new Date().toISOString();\nreturn rawRows.map((r) => ({ json: {\n  timestamp: ts,\n  symbol: r.symbol,\n  price: r.price,\n  changePct: r.changePct,\n  high: r.high,\n  low: r.low,\n  quoteVolume: r.quoteVolume,\n  sentiment: bySymbol[r.symbol]?.sentiment ?? \"neutral\",\n  commentary: bySymbol[r.symbol]?.commentary ?? \"\",\n  marketSummary: llm.marketSummary,\n  hourlyDelta: r.hourlyDelta,\n}}));"
+      }
+    },
+    {
+      "name": "Sheets append",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1400, 300],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "id", "value": "" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "crypto_snapshots" },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleApi": { "id": "google-sa-cred", "name": "Google Service Account" }
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": { "main": [[{ "node": "Binance 24h", "type": "main", "index": 0 }]] },
+    "Binance 24h": { "main": [[{ "node": "Binance 1h", "type": "main", "index": 0 }]] },
+    "Binance 1h": { "main": [[{ "node": "Code", "type": "main", "index": 0 }]] },
+    "Code": { "main": [[{ "node": "LLM enrich", "type": "main", "index": 0 }]] },
+    "LLM enrich": { "main": [[{ "node": "Merge + flatten", "type": "main", "index": 0 }]] },
+    "Merge + flatten": { "main": [[{ "node": "Sheets append", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}

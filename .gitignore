@@ -1,0 +1,24 @@
+# secrets / local config
+.env
+.env.*
+!.env.example
+*.local
+
+# service-account JSON + generated credential import files
+secrets/
+setup/*.import.json
+
+# n8n local data (if ever mounted into the repo)
+.n8n/
+n8n_data/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# OS / editor noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
